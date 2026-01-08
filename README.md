@@ -79,10 +79,3 @@ This reproduction focuses on generating the following analyses and visualization
 * While the exact numerical results may differ, the qualitative trends and biological conclusions are consistent with the original publication.
 
 ---
-
-## Disclaimer
-
-This project is intended for educational and reproducibility purposes only. All data and original findings belong to the respective authors.
-
----
-
