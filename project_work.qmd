@@ -1,5 +1,5 @@
 ---
-title: "Project"
+title: "Reproduction of Single-Cell Transcriptomics Analysis in Type 2 Diabetes"
 author: "Truc Bui"
 date: today
 format: 
@@ -12,7 +12,13 @@ format:
 
 ## Introduction
 
-## Code
+Type 2 Diabetes (T2D) is associated with impaired pancreatic islet function, particularly defects in insulin secretion and endocrine cell regulation. Pancreatic islets consist of multiple endocrine and exocrine cell types, whose transcriptional programs are differentially affected by disease. While bulk RNA sequencing has been widely used to study islet transcriptomes, it averages gene expression across heterogeneous cell populations and can obscure cell-type–specific effects.
+
+In the study by [Lawlor *et al.* (2017)](https://genome.cshlp.org/content/27/2/208.long), integrated bulk and single-cell RNA sequencing was used to characterize human pancreatic islet cell types, identify cell-type–specific signature genes, and assess transcriptional changes associated with T2D. The authors demonstrated that single-cell transcriptomics reveals disease-associated regulatory changes that are not detectable in bulk data.
+
+In this project, key analyses and figures were reproduced from the original study using the publicly available datasets. The workflow includes normalization and quality assessment, bulk–single-cell transcriptome comparison, marker-based cell type classification using Gaussian mixture modeling, identification of cell-type–specific signature genes, and differential expression analysis between non-diabetic and T2D donors. Minor deviations from the published results are expected due to the use of pre-filtered data and implementation differences.
+
+## Methods & Results
 
 ### Load packages
 
@@ -33,9 +39,9 @@ library(pheatmap)
 library(reshape2)
 ```
 
-### Load data
+### Data acquisition
 
-RNA bulk and sc data are loaded.
+Processed bulk and single-cell RNA-seq datasets were obtained from GEO (GSE86468 and GSE86469, respectively). Sample metadata were retrieved using `GEOquery`. Raw expected count matrices were used as input for all analyses.
 
 ```{r load_data, warning=FALSE, message=FALSE}
 gse_bulk <- getGEO("GSE86468", GSEMatrix = TRUE)[[1]]
@@ -50,9 +56,14 @@ sc_meta <- pData(gse_sc)
 rownames(sc_meta) <- sc_meta$title
 sc_counts <- as.data.frame(fread("GSE86469_GEO.islet.single.cell.processed.data.RSEM.raw.expected.counts.csv.gz"))
 rownames(sc_counts) <- sc_counts[, 1]
-
 sc_counts <- sc_counts[, -1] 
 ```
+
+#### Normalization
+
+Gene expression values were normalized using both CPM and TPM. CPM normalization was used for clustering, visualization, and differential expression analyses, while TPM normalization was used to compare expression levels between bulk and single-cell transcriptomes.
+
+Gene lengths were retrieved from Ensembl (GRCh37) using `biomaRt` and used for TPM normalization.
 
 ```{r get_gene_length, message=FALSE}
 ensembl_grch37 <- useMart(biomart = "ensembl", 
@@ -67,17 +78,13 @@ gene_info <- getBM(attributes = c("ensembl_gene_id", "transcript_length", "hgnc_
 
 gene_lengths <- aggregate(transcript_length ~ ensembl_gene_id, data = gene_info, FUN = max)
 
-# align genes
 common_genes <- intersect(rownames(sc_counts), gene_lengths$ensembl_gene_id)
 sc_counts <- sc_counts[common_genes, ]
 bulk_counts <- bulk_counts[common_genes, ]
 matched_lengths <- gene_lengths$transcript_length[match(common_genes, gene_lengths$ensembl_gene_id)]
-
-message("Found lengths for ", length(common_genes), " genes.")
 ```
 
 ```{r normalization}
-
 bulk_cpm <- edgeR::cpm(bulk_counts)
 sc_cpm <- edgeR::cpm(sc_counts)
 
@@ -95,7 +102,7 @@ bulk_tpm <- calculate_tpm(bulk_counts, matched_lengths)
 
 ### Quality control
 
-Since the author uploaded the already filtered data, the filtering step is not needed. However, some necessary steps would have been:
+The authors of the original study provided pre-filtered single-cell datasets; therefore, no additional cell filtering was performed in this reproduction. As a quality assessment step, the number of detected genes per cell (TPM ≥ 4) was computed and visualized.
 
 ```{r qc}
 # Detected genes per cells
@@ -105,21 +112,15 @@ hist(detected_genes_per_cell, col = "blue", border = "white", breaks = 20,
      xlab = "Number of Genes Detected")
 
 abline(v = 3500, col = "red", lty = 2, lwd = 2)
-
-
-# PCA?
 ```
 
-Bulk Intact vs Ensemble Single Cell Transcriptome Correlation (Figure 1d). Note: the original Figure 1d was made from unfiltered data so the correlation score is slightly different.
+### Bulk and single-cell transcriptome correlation (Figure 1D)
+
+Mean gene expression across all single cells was compared to mean expression across intact bulk islet samples. Pearson correlation was calculated using log2-transformed TPM values. The resulting correlation coefficient was slightly lower than reported in the paper (R2=0.87), reflecting differences arising from filtered data.
 
 ```{r bulk_sc_cor}
 intact_idx <- which(bulk_meta[["bulk sample type:ch1"]] == "Intact")
-
-if (length(intact_idx) > 0) {
-  bulk_intact_tpm <- bulk_tpm[, intact_idx]
-} else {
-  bulk_intact_tpm <- bulk_tpm
-}
+bulk_intact_tpm <- bulk_tpm[, intact_idx]
 
 sc_mean <- rowMeans(sc_tpm)
 bulk_mean <- rowMeans(bulk_intact_tpm)
@@ -141,19 +142,21 @@ ggplot(plot_data, aes(x = Bulk, y = SingleCell)) +
   annotate("text", x = 15, y = 5, label = msg) +
   theme_bw() +
   labs(
-    title = "Correlation: Bulk Intact Islets vs Single Cell Ensemble",
+    title = "Correlation: Bulk Intact Islets vs Single Cell RNA-seq",
     x = "bulk",
     y = "sc"
   )
 ```
 
-### Islet Cell Type Classification
+### Islet Cell Type Classification (Figure 2A)
 
-Again, the paper's plot was made from unfiltered data (978 cells) so the gene expression is slightly different.
+Islet cell types were classified based on marker genes reported by Lawlor *et al.*, including markers for endocrine (INS, GCG, SST, PPY) and exocrine (PRSS1, COL1A1, KRT19) lineages. For each marker gene, a two-component Gaussian mixture model was fitted to log2(CPM) expression values across cells. Cells assigned to the high-expression component were considered marker-positive.
+
+Each cell was assigned a cell type if exactly one marker was detected. Cells expressing multiple markers or none were labeled accordingly.
 
 ```{r plot_marker, warning=FALSE}
 
-# Markers from paper (a bit hard-coding)
+# Markers from paper 
 gene_id_map <- c(
   "INS"    = "ENSG00000254647",
   "GCG"    = "ENSG00000115263",
@@ -177,7 +180,6 @@ gene_config <- list(
 
 create_density_plot <- function(symbol, ensembl_id, color, title) {
   
-  # Check if ID exists in the subsetted data
   if (!ensembl_id %in% rownames(sc_cpm)) {
     return(NULL)
   }
@@ -238,7 +240,7 @@ for(m in markers) {
   marker_status[, m] <- (mod$classification == expressed_cluster)
 }
 
-# Assign Cell Types based on Logic
+# Assign Cell Types
 cell_types <- apply(marker_status, 1, function(x) {
   if(sum(x) == 0) return("None")
   if(sum(x) > 1) return("Multiple")
@@ -257,6 +259,12 @@ table(sc_meta$CellType)
 ```
 
 ### Statistical analysis of nondiabetic single-cell transcriptomes
+
+#### Unsupervised clustering (Figure 3A-B)
+
+Subsequent analyses focused on non-diabetic donor cells, as in the original study. Epsilon cells were identified based on high GHRL expression (log2CPM \> 15). Genes with sufficient expression variability were selected for dimensionality reduction.
+
+t-SNE was applied to visualize transcriptional similarity among cells, with endocrine and exocrine cell types distinguished by color and shape. Hierarchical clustering was performed to examine global transcriptional relationships between cell types.
 
 ```{r clustering}
 # Select Non-Diabetic (ND) Cells
@@ -349,15 +357,16 @@ legend("topleft", legend = namelist, col = colorCodes[namelist],
 tiplabels(pch = 15, col = tip_colors, cex = 0.6, offset = 0)
 ```
 
-### Identify signature genes
+#### Supervised differential expression analysis of cell types determines cell-specific (signature) genes (Figure 3C)
 
-Endocrine cell signature genes were identified by first performing the above differential expression analysis procedure between each endocrine cell type (e.g., beta vs. alpha, beta vs. delta, and beta vs. PP/gamma). Afterward, the intersection of these results was performed to identify genes exclusively enriched in the cell type. Exocrine cell signature genes were identified after pairwise comparisons between each respective exocrine cell type (e.g., acinar vs. stellate, acinar vs. ductal).
+Cell-type–specific signature genes were identified using pairwise differential expression analysis with `edgeR`. For endocrine cell types, each target cell type was compared against all other endocrine types, and only genes consistently upregulated across all comparisons were retained. The same approach was applied independently to exocrine cell types.
+
+All models included donor sex as a covariate. Genes with FDR \< 0.05 and positive log-fold change were considered significantly enriched.
 
 ```{r sig_genes}
 endocrine_types <- c("Beta", "Alpha", "Delta", "Gamma")
 exocrine_types <- c("Stellate", "Acinar", "Ductal")
 
-# Filter: Non-Diabetic and valid Types
 de_idx <- which(sc_meta$`disease:ch1` == "Non-Diabetic" & 
                 sc_meta$CellTypeMapped %in% c(endocrine_types, exocrine_types))
 
@@ -367,7 +376,6 @@ de_meta <- sc_meta[de_idx, ]
 run_pairwise_de <- function(target_type, ref_type, counts, meta) {
   
   idx <- which(meta$CellTypeMapped %in% c(target_type, ref_type))
-  
   if(length(idx) < 6) return(NULL)  #at least 3 cells in each group
   
   sub_counts <- counts[, idx]
@@ -447,7 +455,7 @@ sig_df <- data.frame(Gene = unlist(final_signatures), Type = rep(names(final_sig
 print(table(sig_df$Type))
 ```
 
-Gene expression levels of specific signature genes across different non-diabetic single cells:
+The specificity of identified signature genes was evaluated using heatmaps and violin plots. Expression values were log2(CPM)-transformed, mean-centered, and min–max scaled for visualization. These plots demonstrate strong, cell-type–restricted expression patterns, consistent with the conclusions of the original study.
 
 ```{r heatmap_sig}
 type_order <- c("Beta", "Alpha", "Delta", "Gamma", "Stellate", "Ductal", "Acinar")
@@ -494,7 +502,7 @@ for(ctype in type_order) {
 mat.orig.sort <- heat_log2_sorted[sorted_gene_list, ]
 
 # combine GeneID + CellType to make unique keys (e.g., "ENSG0001_Beta")
-# This solves the "duplicate 'row.names' are not allowed" error.
+# to solve the "duplicate 'row.names' are not allowed" error.
 unique_row_names <- paste(sorted_gene_list, sorted_type_list, sep = "_")
 rownames(mat.orig.sort) <- unique_row_names
 
@@ -535,8 +543,6 @@ pheatmap(mat.scale, annotation_col = annotation_col, annotation_row = annotation
          color = colorRampPalette(rev(brewer.pal(n=7, name="RdBu")))(20)
 )
 ```
-
-The figure demonstrates that the identified signature genes are truly specific markers. They show strong, exclusive expression (red) in their target cell type and low expression (blue) in all other islet cell types.
 
 ```{r violin_plot_sig}
 violin_genes <- list(
@@ -606,7 +612,9 @@ p_gamma <- create_violin_row(violin_genes[["Gamma"]], "Gamma")
 grid.arrange(p_beta, p_alpha, p_delta, p_gamma, ncol = 1)
 ```
 
-### Comparison of single-cell transcriptome profiles from T2D and ND donors to identify differentially regulated genes
+### Differential expression analysis in T2D versus non-diabetic donors (Figure 5C-E)
+
+Differential expression analysis was performed to compare T2D and non-diabetic donors in both bulk RNA-seq data and single-cell data stratified by cell type (beta, alpha, and delta cells). Sex was included as a covariate in all models. Log-fold changes from bulk and single-cell analyses were compared directly to assess concordance between platforms.
 
 ```{r de_bulk}
 run_bulk_de <- function(counts, meta) {
@@ -644,7 +652,7 @@ run_disease_de <- function(cell_type, counts, meta) {
   sub_counts <- counts[, idx]
   sub_meta <- meta[idx, ]
   
-  # Reference = Non-Diabetic (so +logFC means UP in T2D)
+  # Reference = Non-Diabetic => +logFC means up in T2D
   condition <- factor(sub_meta$`disease:ch1`, levels = c("Non-Diabetic", "Type 2 Diabetic"))
   gender <- factor(sub_meta$`Sex:ch1`)
   
@@ -677,10 +685,6 @@ res_delta <- run_disease_de("Delta", sc_counts, sc_meta)
 sig_beta  <- res_beta[res_beta$Significant, ]
 sig_alpha <- res_alpha[res_alpha$Significant, ]
 sig_delta <- res_delta[res_delta$Significant, ]
-
-paste("Beta DE Genes:  ", nrow(sig_beta))
-paste("Alpha DE Genes: ", nrow(sig_alpha))
-paste("Delta DE Genes: ", nrow(sig_delta))
 ```
 
 ```{r}
@@ -743,14 +747,8 @@ p_delta
 
 ## Discussion
 
-Filtered data!!
+Overall, the reproduced analyses iilustrate the major findings of Lawlor *et al.* Minor quantitative differences are primarily attributable to the use of pre-filtered data and slight methodological differences in normalization and modeling. Gaussian mixture modeling yielded broadly consistent cell-type classifications, with small discrepancies for lowly expressed markers.
 
-GMM: slightly different results
+The number of identified signature genes was lower than reported in the original study, particularly for exocrine cell types. However, the relative hierarchy of signature gene abundance across cell types was preserved: beta and alpha cells exhibited the strongest endocrine signatures, while stellate cells showed the largest exocrine signature set.
 
-edgeR: found fewer signature genes than the paper, but the trend is consistent. The **proportions** and **hierarchy** of the results match the paper:
-
--   **Endocrine:** Beta and Alpha have the most signatures (Paper: 61/51 vs. This: 41/37). Delta has the fewest (Paper: 17 vs. This: 5).
-
--   **Exocrine:** Stellate has the most signatures (Paper: 109 vs. This: 36).
-
-**bulk RNA-seq fails to detect changes** that are obvious in single-cell data.
+Consistent with the original conclusions, bulk RNA-seq failed to capture many transcriptional changes that were clearly detectable in single-cell data. This highlights the importance of single-cell transcriptomics for resolving cell-type–specific disease mechanisms in complex tissues such as pancreatic islets.
